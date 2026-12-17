@@ -24,7 +24,21 @@ from .const import (
     HUAWEI_LTE_DOMAIN,
 )
 
+# Hard cap for any single router API call. Without this, a request that
+# neither succeeds nor fails (half-open TCP after a network blip) wedges
+# the shared _api_lock and silently stops the coordinator's polling loop:
+# DataUpdateCoordinator does not start the next tick until this one
+# returns, and a hung call never raises, so nothing is logged.
+API_CALL_TIMEOUT = 30
+
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _run_with_timeout(hass: HomeAssistant, func, *args) -> Any:
+    """Run a blocking router API call in the executor with a hard timeout."""
+    return await asyncio.wait_for(
+        hass.async_add_executor_job(func, *args), API_CALL_TIMEOUT
+    )
 
 
 def _parse_sms_list(response: dict[str, Any]) -> list[dict[str, Any]]:
@@ -115,7 +129,8 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         async with self._api_lock:
             try:
-                response = await self.hass.async_add_executor_job(
+                response = await _run_with_timeout(
+                    self.hass,
                     router.client.sms.get_sms_list,
                     1,  # page
                     BoxTypeEnum.LOCAL_INBOX,
@@ -124,6 +139,10 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     False,  # ascending
                     True,  # unread_preferred
                 )
+            except asyncio.TimeoutError as err:
+                raise UpdateFailed(
+                    f"SMS list fetch timed out after {API_CALL_TIMEOUT}s"
+                ) from err
             except Exception as err:
                 raise UpdateFailed(f"Error fetching SMS list: {err}") from err
 
@@ -166,7 +185,8 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         router = self._get_router()
 
         async with self._api_lock:
-            response = await self.hass.async_add_executor_job(
+            response = await _run_with_timeout(
+                self.hass,
                 router.client.sms.get_sms_list,
                 page,
                 BoxTypeEnum.LOCAL_INBOX,
@@ -183,8 +203,8 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         router = self._get_router()
 
         async with self._api_lock:
-            await self.hass.async_add_executor_job(
-                router.client.sms.delete_sms, sms_index
+            await _run_with_timeout(
+                self.hass, router.client.sms.delete_sms, sms_index
             )
 
         await self.async_request_refresh()
@@ -197,7 +217,8 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if keep_last > 0:
             async with self._api_lock:
-                response = await self.hass.async_add_executor_job(
+                response = await _run_with_timeout(
+                    self.hass,
                     router.client.sms.get_sms_list,
                     1,
                     BoxTypeEnum.LOCAL_INBOX,
@@ -211,7 +232,8 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         while True:
             async with self._api_lock:
-                response = await self.hass.async_add_executor_job(
+                response = await _run_with_timeout(
+                    self.hass,
                     router.client.sms.get_sms_list,
                     1,
                     BoxTypeEnum.LOCAL_INBOX,
@@ -226,8 +248,8 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 break
             for msg in to_delete:
                 async with self._api_lock:
-                    await self.hass.async_add_executor_job(
-                        router.client.sms.delete_sms, msg["index"]
+                    await _run_with_timeout(
+                        self.hass, router.client.sms.delete_sms, msg["index"]
                     )
                 deleted += 1
 
