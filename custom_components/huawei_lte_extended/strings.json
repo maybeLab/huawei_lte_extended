@@ -6,7 +6,8 @@
         "description": "Select the Huawei LTE router to extend with SMS reading capabilities.",
         "data": {
           "parent_entry_id": "Router",
-          "scan_interval": "SMS poll interval (seconds)"
+          "scan_interval": "SMS poll interval (seconds)",
+          "count_interval": "SMS count check interval (seconds; full list is fetched only when counts change)"
         }
       }
     },

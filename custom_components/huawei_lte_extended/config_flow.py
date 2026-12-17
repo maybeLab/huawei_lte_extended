@@ -18,8 +18,10 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_COUNT_INTERVAL,
     CONF_PARENT_ENTRY_ID,
     CONF_SCAN_INTERVAL,
+    DEFAULT_COUNT_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     HUAWEI_LTE_DOMAIN,
@@ -63,6 +65,9 @@ class HuaweiLteExtendedConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_SCAN_INTERVAL: user_input.get(
                             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
                         ),
+                        CONF_COUNT_INTERVAL: user_input.get(
+                            CONF_COUNT_INTERVAL, DEFAULT_COUNT_INTERVAL
+                        ),
                     },
                 )
 
@@ -90,6 +95,17 @@ class HuaweiLteExtendedConfigFlow(ConfigFlow, domain=DOMAIN):
                         min=15,
                         max=3600,
                         step=5,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_COUNT_INTERVAL, default=DEFAULT_COUNT_INTERVAL
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=3,
+                        max=60,
+                        step=1,
                         unit_of_measurement="s",
                         mode=NumberSelectorMode.BOX,
                     )

@@ -8,8 +8,10 @@ HUAWEI_LTE_DOMAIN: Final = "huawei_lte"
 
 CONF_PARENT_ENTRY_ID: Final = "parent_entry_id"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
+CONF_COUNT_INTERVAL: Final = "count_interval"
 
 DEFAULT_SCAN_INTERVAL: Final = 60  # seconds
+DEFAULT_COUNT_INTERVAL: Final = 5  # seconds; mirrors the modem web UI polling
 
 EVENT_SMS_RECEIVED: Final = "huawei_lte_extended_sms_received"
 

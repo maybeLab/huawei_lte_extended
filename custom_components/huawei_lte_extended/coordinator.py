@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 import logging
+import time
 from typing import Any
 
 from huawei_lte_api.enums.sms import BoxTypeEnum, SortTypeEnum
@@ -15,8 +16,10 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    CONF_COUNT_INTERVAL,
     CONF_PARENT_ENTRY_ID,
     CONF_SCAN_INTERVAL,
+    DEFAULT_COUNT_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SMS_PAGE_SIZE,
     DOMAIN,
@@ -76,15 +79,28 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Initialize the coordinator."""
         self._parent_entry_id: str = entry.data[CONF_PARENT_ENTRY_ID]
         scan_interval = entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        count_interval = max(
+            3, entry.data.get(CONF_COUNT_INTERVAL, DEFAULT_COUNT_INTERVAL)
+        )
+        self._scan_interval = scan_interval
         self._last_sms_index: int = 0
         self._initial_scan_done: bool = False
         self._api_lock = asyncio.Lock()
+        # Two-level polling, mirroring the modem web UI (sms.js):
+        #   - every count_interval seconds, query the lightweight sms-count API
+        #   - fetch the full sms-list only when the inbox counts change,
+        #     or as a fallback at least once per scan_interval
+        self._last_counts: tuple[int, int] | None = None
+        self._last_full_fetch: float = 0.0
+        self._last_result: dict[str, Any] | None = None
+
+        update_interval = min(count_interval, scan_interval)
 
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=scan_interval),
+            update_interval=timedelta(seconds=update_interval),
         )
 
     @property
@@ -121,11 +137,39 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch SMS list from router."""
+        """Poll sms-count every tick; fetch the SMS list only on change."""
         router = self._get_router()
 
         if router.suspended:
             raise UpdateFailed("Router is suspended")
+
+        async with self._api_lock:
+            try:
+                counts = await _run_with_timeout(
+                    self.hass, router.client.sms.sms_count
+                )
+            except asyncio.TimeoutError as err:
+                raise UpdateFailed(
+                    f"SMS count fetch timed out after {API_CALL_TIMEOUT}s"
+                ) from err
+            except Exception as err:
+                raise UpdateFailed(f"Error fetching SMS count: {err}") from err
+
+        inbox = int(counts.get("LocalInbox", 0))
+        unread = int(counts.get("LocalUnread", 0))
+        now = time.monotonic()
+        counts_changed = self._last_counts != (inbox, unread)
+        full_fetch_due = (
+            now - self._last_full_fetch
+        ) >= self._scan_interval or self._last_result is None
+
+        if not counts_changed and not full_fetch_due:
+            # Nothing changed and the fallback refresh is not due: return the
+            # cached result so entities keep their values without a rewrite.
+            return self._last_result if self._last_result is not None else {
+                "messages": [],
+                "total_count": 0,
+            }
 
         async with self._api_lock:
             try:
@@ -145,6 +189,9 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ) from err
             except Exception as err:
                 raise UpdateFailed(f"Error fetching SMS list: {err}") from err
+
+        self._last_counts = (inbox, unread)
+        self._last_full_fetch = now
 
         messages = _parse_sms_list(response)
         max_index = max(
@@ -173,10 +220,11 @@ class HuaweiLteSmsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         total_count = int(response.get("Count", len(messages)))
 
-        return {
+        self._last_result = {
             "messages": messages,
             "total_count": total_count,
         }
+        return self._last_result
 
     async def async_get_sms_list(
         self, page: int = 1, count: int = DEFAULT_SMS_PAGE_SIZE
